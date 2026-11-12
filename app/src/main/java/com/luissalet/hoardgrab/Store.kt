@@ -37,6 +37,13 @@ object MediaSaver {
 
     fun isMedia(f: File) = f.isFile && f.extension.lowercase() in MEDIA_EXT
 
+    /** Where a file of this type ends up, as shown to the user. */
+    fun folderOf(mime: String): String = when {
+        mime.startsWith("image/") -> "Pictures/$FOLDER"
+        mime.startsWith("audio/") -> "Music/$FOLDER"
+        else -> "Movies/$FOLDER"
+    }
+
     fun save(ctx: Context, file: File): Saved {
         val ext = file.extension.lowercase()
         val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "video/mp4"

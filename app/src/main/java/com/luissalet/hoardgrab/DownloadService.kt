@@ -42,6 +42,7 @@ class DownloadService : Service() {
     private var lastStartId = 0
     @Volatile private var currentId: String? = null
     @Volatile private var lastNotify = 0L
+    private var needsLogin = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -116,6 +117,8 @@ class DownloadService : Service() {
 
         val work = File(cacheDir, "grab/$jobId")
         var updated = false
+        var photoPost: InstaPhotos.Result? = null
+        needsLogin = false
         while (true) {
             work.deleteRecursively()
             work.mkdirs()
@@ -132,27 +135,53 @@ class DownloadService : Service() {
             } catch (e: Exception) {
                 if (currentId == null) return
                 val failure = Errors.classify(e.message, platform)
+                val noVideo = Errors.isNoVideo(e.message)
+                // A photo post is not a yt-dlp failure: read it straight from Instagram.
+                if (platform == "Instagram" && noVideo) {
+                    photoPost = instagramPhotos(jobId, url, platform, work)
+                    if (photoPost != null) break
+                }
                 if (failure.retryAfterUpdate && !updated) {
                     updated = true
                     report(jobId, url, platform, -1f, "Fallo; actualizando yt-dlp y reintentando…", force = true)
                     runCatching { Engine.update(this) }
                     continue
                 }
+                if (platform == "Instagram" && !noVideo) {
+                    photoPost = instagramPhotos(jobId, url, platform, work)
+                    if (photoPost != null) break
+                }
                 work.deleteRecursively()
-                Notifs.failed(this, notifId, failure.message)
-                GrabState.messages.tryEmit(failure.message)
+                val message = if (platform == "Instagram" && needsLogin && noVideo)
+                    "Para bajar fotos de Instagram inicia sesión en «Cuentas» y repite." else failure.message
+                Notifs.failed(this, notifId, message)
+                GrabState.messages.tryEmit(message)
                 return
             }
         }
 
         report(jobId, url, platform, 100f, "Guardando en la galería…", force = true)
-        val meta = File(work, "meta.tsv").takeIf { it.exists() }?.readLines().orEmpty()
-            .mapNotNull { line -> line.split('\t').takeIf { it.size >= 3 } }
-            .associate { File(it[0]).name to (it[1] to it[2]) }
-        val files = work.walkTopDown().filter { MediaSaver.isMedia(it) }.sortedBy { it.name }.toList()
+        val rows = File(work, "meta.tsv").takeIf { it.exists() }?.readLines().orEmpty()
+            .mapNotNull { line -> line.split('\t', limit = 4).takeIf { it.size >= 4 } }
+        val meta = rows.associate { File(it[0]).name to (it[1] to it[3]) }.toMutableMap()
+        photoPost?.let { post -> post.files.forEach { meta[it.name] = post.author to post.title } }
+        // Clips the phone would otherwise refuse to read (X's GIFs) are repaired in place.
+        work.walkTopDown().filter { it.isFile && it.extension.lowercase() in setOf("mp4", "m4v", "mov") }
+            .forEach { Mp4Fix.clearCttsFlags(it) }
+        // X serves GIFs as silent clips; save them as real GIFs that loop.
+        for (row in rows) {
+            if ("/tweet_video/" !in row[2]) continue
+            val clip = File(row[0]).takeIf { it.exists() } ?: continue
+            report(jobId, url, platform, 100f, "Convirtiendo a GIF…", force = true)
+            val gif = GifMaker.fromVideo(clip) ?: continue
+            meta[gif.name] = meta[clip.name] ?: ("" to "")
+            clip.delete()
+        }
+        val files = photoPost?.files?.filter { it.exists() }
+            ?: work.walkTopDown().filter { MediaSaver.isMedia(it) }.sortedBy { it.name }.toList()
         if (files.isEmpty()) {
             work.deleteRecursively()
-            val msg = "No se ha encontrado vídeo en ese enlace."
+            val msg = "No se ha encontrado nada que guardar en ese enlace."
             Notifs.failed(this, notifId, msg)
             GrabState.messages.tryEmit(msg)
             return
@@ -166,8 +195,23 @@ class DownloadService : Service() {
         work.deleteRecursively()
         val author = meta[files.first().name]?.first.orEmpty()
         Notifs.done(this, notifId, saved.first().second, saved.size, author)
-        GrabState.messages.tryEmit(if (saved.size > 1) "${saved.size} archivos guardados" else "Guardado en Movies/Hoard Grab")
+        GrabState.messages.tryEmit(
+            if (saved.size > 1) "${saved.size} archivos guardados" else "Guardado en ${MediaSaver.folderOf(saved.first().second.mime)}",
+        )
         currentId = null
+    }
+
+    private fun instagramPhotos(jobId: String, url: String, platform: String, work: File): InstaPhotos.Result? {
+        work.deleteRecursively()
+        work.mkdirs()
+        return try {
+            InstaPhotos.fetch(this, url, work) { step -> report(jobId, url, platform, -1f, step, force = true) }
+        } catch (e: InstaPhotos.NeedsLogin) {
+            needsLogin = true
+            null
+        } catch (e: Exception) {
+            null
+        }
     }
 
     override fun onDestroy() {

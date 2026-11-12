@@ -1,17 +1,19 @@
 # Hoard Grab
 
-Android app that downloads videos from X (Twitter) and Instagram straight into the phone gallery. It is the mobile counterpart of the Links hoard downloader: the same engine (yt-dlp, H.264 + AAC first so every player opens the file) and the same idea of reusing a signed-in session through cookies.
+Android app that downloads videos, GIFs and photos from X (Twitter) and Instagram straight into the phone gallery. It is the mobile counterpart of the Links hoard downloader: the same engine (yt-dlp, H.264 + AAC first so every player opens the file) and the same idea of reusing a signed-in session through cookies.
 
 ## What it does
 
 - **Share → Hoard Grab** from the X or Instagram app: the download starts in the background with a progress notification, and the app does not open.
 - **Paste a link** in the app (it auto-fills a copied X/Instagram link that is not downloaded yet) and tap *Descargar*.
-- Saves to `Movies/Hoard Grab` (photos to `Pictures/Hoard Grab`), so it shows up in Google Photos / the gallery. Posts with several videos save all of them.
+- Saves to `Movies/Hoard Grab` (photos and GIFs to `Pictures/Hoard Grab`), so it shows up in Google Photos / the gallery. Posts with several videos save all of them.
+- **GIFs from X** are saved as real GIFs that loop. X serves them as silent clips that Android cannot read as they come (the gallery shows a broken 0-second video); the app repairs the clip and converts it.
+- **Instagram photo posts**, single or carousel, are saved as photos. When the post has a song, the app also saves a video of the photos over that song, with the same excerpt the post plays. This needs the Instagram session.
 - **Accounts**: sign in to X and Instagram inside the app (username and password; Google sign-in does not work inside an embedded browser). The session is used for private accounts, sensitive content and rate limits. Public posts work without signing in.
 - **Queue**: share several links in a row; they download one after another. A notification lets you cancel.
 - **History** with thumbnails: tap to play; the ⋮ menu shares the file, opens the original post, copies the link, removes it from the list or deletes the file.
 - **yt-dlp updates itself** every 24 h before a download, and retries once after updating when a download fails. *Actualizar yt-dlp* forces it.
-- Readable errors in Spanish (no video in the post, needs sign-in, deleted post, rate limit, no connection).
+- Readable errors in Spanish (nothing to save in the post, needs sign-in, deleted post, rate limit, no connection).
 
 ## Install on the phone
 
@@ -28,6 +30,10 @@ Requirements on the PC: Android Studio (its bundled JDK and the Android SDK).
 - One APK per ABI: `app-arm64-v8a-release.apk` (phones, ~64 MB) and `app-x86_64-release.apk` (emulator).
 - Release builds are signed with the local debug key so they install over USB with no keystore setup.
 
+## Tests
+
+`gradlew connectedDebugAndroidTest` runs the media tests on a connected phone or emulator: clip repair, GIF conversion, photos over a song, and Instagram short codes.
+
 ## Code map
 
 | File | Role |
@@ -38,10 +44,16 @@ Requirements on the PC: Android Studio (its bundled JDK and the Android SDK).
 | `Engine.kt` | yt-dlp setup, update, download options, error classification |
 | `Cookies.kt` | WebView sessions → Netscape `cookies.txt` for yt-dlp |
 | `LoginActivity.kt` | In-app sign-in for X and Instagram |
+| `Mp4Fix.kt` | Repairs the clips X serves for GIFs so Android can read them |
+| `GifMaker.kt` | Silent clip → looping GIF (own palette, frame differences) |
+| `InstaPhotos.kt` | Instagram photo posts and their song through the signed-in web API |
+| `PhotoVideo.kt` | Photos over a song as an MP4, with the phone's own encoder |
 | `Store.kt` | Shared state, MediaStore saving, download history |
 | `Links.kt` | Extracts the URL from shared text and normalises mirror domains |
 
 ## Limits
 
-- Only what yt-dlp supports for X and Instagram: stories and highlights need a signed-in session; photo-only posts are not the target (yt-dlp may save nothing).
+- Videos are whatever yt-dlp supports for X and Instagram; stories and highlights need a signed-in session.
+- Photo-only posts on X are not downloaded. On Instagram, a carousel that mixes videos and photos saves only its videos.
+- GIFs are saved at up to 480 px wide and 20 frames per second, and are much larger than the clip they come from.
 - No Play Store distribution: it is installed from the PC.

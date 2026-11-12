@@ -50,11 +50,17 @@ object Notifs {
         val view = Intent(Intent.ACTION_VIEW).setDataAndType(first.uri, first.mime)
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
         val pi = PendingIntent.getActivity(ctx, id, view, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        val what = if (count > 1) "$count archivos guardados" else "Vídeo guardado"
+        val what = when {
+            count > 1 -> "$count archivos guardados"
+            first.mime == "image/gif" -> "GIF guardado"
+            first.mime.startsWith("image/") -> "Foto guardada"
+            else -> "Vídeo guardado"
+        }
+        val folder = MediaSaver.folderOf(first.mime)
         val n = NotificationCompat.Builder(ctx, CH_DONE)
             .setSmallIcon(R.drawable.ic_stat_grab)
             .setContentTitle(what)
-            .setContentText(if (author.isNotBlank()) "$author · Movies/Hoard Grab" else "Movies/Hoard Grab")
+            .setContentText(if (author.isNotBlank()) "$author · $folder" else folder)
             .setAutoCancel(true)
             .setContentIntent(pi)
             .build()

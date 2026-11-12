@@ -64,7 +64,7 @@ object Engine {
         req.addOption("--merge-output-format", "mp4")
         req.addOption("-o", File(workDir, "%(uploader_id,uploader,extractor)s_%(id)s%(playlist_index&_{}|)s.%(ext)s").absolutePath)
         req.addCommands(
-            listOf("--print-to-file", "after_move:%(filepath)s\t%(uploader,uploader_id|)s\t%(title|)s", File(workDir, "meta.tsv").absolutePath),
+            listOf("--print-to-file", "after_move:%(filepath)s\t%(uploader,uploader_id|)s\t%(url|)s\t%(title|)s", File(workDir, "meta.tsv").absolutePath),
         )
         req.addOption("--retries", "3")
         req.addOption("--extractor-retries", "3")
@@ -89,9 +89,7 @@ object Errors {
             "unable to resolve host" in low || "network is unreachable" in low || "timed out" in low ||
                 "connection reset" in low || "failed to establish" in low ->
                 Failure("Sin conexión o la red ha fallado. Prueba otra vez.", false)
-            "no video could be found" in low || "no video in this" in low || "there is no video" in low ||
-                "no media found" in low ->
-                Failure("Ese post no tiene vídeo.", false)
+            isNoVideo(text) -> Failure("Ese post no tiene vídeo.", false)
             "unsupported url" in low ->
                 Failure("Ese enlace no es de un vídeo compatible.", false)
             "login" in low || "log in" in low || "logged-in" in low || "cookies" in low ||
@@ -106,6 +104,12 @@ object Errors {
                 Failure("La plataforma ha rechazado la descarga (403).", true)
             else -> Failure(lastLine(text).ifEmpty { "Error desconocido de yt-dlp." }, true)
         }
+    }
+
+    fun isNoVideo(raw: String?): Boolean {
+        val low = raw.orEmpty().lowercase()
+        return "no video could be found" in low || "no video in this" in low || "there is no video" in low ||
+            "no media found" in low || "no video formats found" in low
     }
 
     private fun lastLine(text: String): String =
