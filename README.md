@@ -8,7 +8,8 @@ Android app that downloads videos, GIFs and photos from X (Twitter) and Instagra
 - **Paste a link** in the app (it auto-fills a copied X/Instagram link that is not downloaded yet) and tap *Descargar*.
 - Saves to `Movies/Hoard Grab` (photos and GIFs to `Pictures/Hoard Grab`), so it shows up in Google Photos / the gallery. Posts with several videos save all of them.
 - **GIFs from X** are saved as real GIFs that loop. X serves them as silent clips that Android cannot read as they come (the gallery shows a broken 0-second video); the app repairs the clip and converts it.
-- **Instagram photo posts**, single or carousel, are saved as photos. When the post has a song, the app also saves a video of the photos over that song, with the same excerpt the post plays. This needs the Instagram session.
+- **Photo posts on X** are saved as photos at their original size, all of them when there are several. No sign-in needed.
+- **Instagram photo posts**, single or carousel, are saved as photos. When the post has a song, the app also saves a video of the photos over that song, with the same excerpt the post plays. A carousel that mixes videos and photos saves both. This needs the Instagram session.
 - **Accounts**: sign in to X and Instagram inside the app (username and password; Google sign-in does not work inside an embedded browser). The session is used for private accounts, sensitive content and rate limits. Public posts work without signing in.
 - **Queue**: share several links in a row; they download one after another. A notification lets you cancel.
 - **History** with thumbnails: tap to play; the ⋮ menu shares the file, opens the original post, copies the link, removes it from the list or deletes the file.
@@ -32,7 +33,7 @@ Requirements on the PC: Android Studio (its bundled JDK and the Android SDK).
 
 ## Tests
 
-`gradlew connectedDebugAndroidTest` runs the media tests on a connected phone or emulator: clip repair, GIF conversion, photos over a song, and Instagram short codes.
+`gradlew testDebugUnitTest` runs the logic tests on the PC: X photo links and sizes, Instagram carousel items. `gradlew connectedDebugAndroidTest` runs the media tests on a connected phone or emulator: clip repair, GIF conversion, photos over a song, and Instagram short codes.
 
 ## Code map
 
@@ -47,6 +48,7 @@ Requirements on the PC: Android Studio (its bundled JDK and the Android SDK).
 | `Mp4Fix.kt` | Repairs the clips X serves for GIFs so Android can read them |
 | `GifMaker.kt` | Silent clip → looping GIF (own palette, frame differences) |
 | `InstaPhotos.kt` | Instagram photo posts and their song through the signed-in web API |
+| `TweetPhotos.kt` | Photo posts on X through the public tweet endpoint, at original size |
 | `PhotoVideo.kt` | Photos over a song as an MP4, with the phone's own encoder |
 | `Store.kt` | Shared state, MediaStore saving, download history |
 | `Links.kt` | Extracts the URL from shared text and normalises mirror domains |
@@ -54,6 +56,6 @@ Requirements on the PC: Android Studio (its bundled JDK and the Android SDK).
 ## Limits
 
 - Videos are whatever yt-dlp supports for X and Instagram; stories and highlights need a signed-in session.
-- Photo-only posts on X are not downloaded. On Instagram, a carousel that mixes videos and photos saves only its videos.
+- Photos on X come from X's public tweet endpoint; if X stops serving it, photo posts fail with "no video or photos". Mixed carousels on Instagram need the signed-in session to get their photos.
 - GIFs are saved at up to 480 px wide and 20 frames per second, and are much larger than the clip they come from.
 - No Play Store distribution: it is installed from the PC.

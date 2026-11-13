@@ -118,6 +118,7 @@ class DownloadService : Service() {
         val work = File(cacheDir, "grab/$jobId")
         var updated = false
         var photoPost: InstaPhotos.Result? = null
+        var extraPhotos: InstaPhotos.Result? = null
         needsLogin = false
         while (true) {
             work.deleteRecursively()
@@ -126,6 +127,10 @@ class DownloadService : Service() {
             try {
                 Engine.download(this, url, jobId, work) { p, line ->
                     report(jobId, url, platform, if (p > 0f) p else -1f, line.trim())
+                }
+                // A carousel that mixes clips and photos: yt-dlp kept the clips, add the photos.
+                if (platform == "Instagram" && InstaPhotos.isCarouselLink(url)) {
+                    extraPhotos = instagramPhotos(jobId, url, platform, work, photosOnly = true)
                 }
                 break
             } catch (e: YoutubeDL.CanceledException) {
@@ -139,6 +144,10 @@ class DownloadService : Service() {
                 // A photo post is not a yt-dlp failure: read it straight from Instagram.
                 if (platform == "Instagram" && noVideo) {
                     photoPost = instagramPhotos(jobId, url, platform, work)
+                    if (photoPost != null) break
+                }
+                if (platform == "X" && noVideo) {
+                    photoPost = tweetPhotos(jobId, url, platform, work)
                     if (photoPost != null) break
                 }
                 if (failure.retryAfterUpdate && !updated) {
@@ -164,7 +173,7 @@ class DownloadService : Service() {
         val rows = File(work, "meta.tsv").takeIf { it.exists() }?.readLines().orEmpty()
             .mapNotNull { line -> line.split('\t', limit = 4).takeIf { it.size >= 4 } }
         val meta = rows.associate { File(it[0]).name to (it[1] to it[3]) }.toMutableMap()
-        photoPost?.let { post -> post.files.forEach { meta[it.name] = post.author to post.title } }
+        (photoPost ?: extraPhotos)?.let { post -> post.files.forEach { meta[it.name] = post.author to post.title } }
         // Clips the phone would otherwise refuse to read (X's GIFs) are repaired in place.
         work.walkTopDown().filter { it.isFile && it.extension.lowercase() in setOf("mp4", "m4v", "mov") }
             .forEach { Mp4Fix.clearCttsFlags(it) }
@@ -201,11 +210,22 @@ class DownloadService : Service() {
         currentId = null
     }
 
-    private fun instagramPhotos(jobId: String, url: String, platform: String, work: File): InstaPhotos.Result? {
+    private fun tweetPhotos(jobId: String, url: String, platform: String, work: File): InstaPhotos.Result? {
         work.deleteRecursively()
         work.mkdirs()
+        return runCatching {
+            TweetPhotos.fetch(this, url, work) { step -> report(jobId, url, platform, -1f, step, force = true) }
+        }.onFailure { android.util.Log.w("HoardGrab", "x photos: ${it.message}") }.getOrNull()
+    }
+
+    /** With [photosOnly] the work folder keeps the clips yt-dlp already saved. */
+    private fun instagramPhotos(jobId: String, url: String, platform: String, work: File, photosOnly: Boolean = false): InstaPhotos.Result? {
+        if (!photosOnly) {
+            work.deleteRecursively()
+            work.mkdirs()
+        }
         return try {
-            InstaPhotos.fetch(this, url, work) { step -> report(jobId, url, platform, -1f, step, force = true) }
+            InstaPhotos.fetch(this, url, work, photosOnly) { step -> report(jobId, url, platform, -1f, step, force = true) }
         } catch (e: InstaPhotos.NeedsLogin) {
             needsLogin = true
             null

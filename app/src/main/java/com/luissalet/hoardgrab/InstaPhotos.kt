@@ -24,6 +24,9 @@ object InstaPhotos {
 
     fun shortcode(url: String): String? = CODE_RE.find(url)?.groupValues?.get(1)
 
+    /** Only `/p/` posts can mix photos with clips; reels and IGTV are a single clip. */
+    fun isCarouselLink(url: String): Boolean = "/p/" in url
+
     /** The numeric media id behind a post's short code. */
     fun mediaId(code: String): String {
         val public = if (code.length > 28) code.dropLast(28) else code
@@ -57,7 +60,7 @@ object InstaPhotos {
         return c
     }
 
-    private fun download(ctx: Context, url: String, to: File) {
+    internal fun download(ctx: Context, url: String, to: File) {
         val c = open(ctx, url, api = false)
         try {
             if (c.responseCode !in 200..299) error("HTTP ${c.responseCode} al bajar el archivo")
@@ -91,8 +94,30 @@ object InstaPhotos {
         item.optJSONObject("music_metadata")?.optJSONObject("music_info")
             ?: item.optJSONObject("clips_metadata")?.optJSONObject("music_info")
 
-    /** Null when the link is not a post this can read; throws [NeedsLogin] without a session. */
-    fun fetch(ctx: Context, url: String, workDir: File, onStep: (String) -> Unit): Result? {
+    /** One picture or clip of a post: where to get it and the suffix that keeps carousel items apart. */
+    data class Slot(val video: Boolean, val url: String, val suffix: String)
+
+    /** The items of a post in order: a carousel's entries, or the post itself. Items with no usable media are left out. */
+    fun slots(item: JSONObject): List<Slot> {
+        val medias = item.optJSONArray("carousel_media")?.let { arr -> (0 until arr.length()).mapNotNull { arr.optJSONObject(it) } }
+            ?: listOf(item)
+        return medias.mapIndexedNotNull { i, media ->
+            val suffix = if (medias.size > 1) "_${i + 1}" else ""
+            val video = if (media.optInt("media_type") == 2) bestVideo(media) else null
+            val image = bestImage(media)
+            when {
+                video != null -> Slot(true, video, suffix)
+                image != null -> Slot(false, image, suffix)
+                else -> null
+            }
+        }
+    }
+
+    /**
+     * Null when the link is not a post this can read; throws [NeedsLogin] without a session.
+     * With [photosOnly] the clips are skipped (yt-dlp already saved them) and a post without photos gives null.
+     */
+    fun fetch(ctx: Context, url: String, workDir: File, photosOnly: Boolean = false, onStep: (String) -> Unit): Result? {
         val code = shortcode(url) ?: return null
         if (cookie("sessionid").isNullOrEmpty()) throw NeedsLogin()
         onStep("Leyendo el post de Instagram…")
@@ -109,27 +134,24 @@ object InstaPhotos {
         val user = item.optJSONObject("user")?.optString("username").orEmpty().ifEmpty { "instagram" }
         val title = item.optJSONObject("caption")?.optString("text").orEmpty().lineSequence().firstOrNull().orEmpty().take(120)
 
-        val medias = item.optJSONArray("carousel_media")?.let { arr -> (0 until arr.length()).mapNotNull { arr.optJSONObject(it) } }
-            ?: listOf(item)
+        val all = slots(item)
+        val wanted = if (photosOnly) all.filter { !it.video } else all
+        if (wanted.isEmpty()) return null
         val photos = mutableListOf<File>()
         val files = mutableListOf<File>()
-        medias.forEachIndexed { i, media ->
-            val suffix = if (medias.size > 1) "_${i + 1}" else ""
-            val video = if (media.optInt("media_type") == 2) bestVideo(media) else null
-            val image = bestImage(media)
-            onStep("Bajando ${i + 1} de ${medias.size}…")
-            if (video != null) {
-                files += File(workDir, "${user}_$code$suffix.mp4").also { download(ctx, video, it) }
-            } else if (image != null) {
-                val ext = if (".webp" in image.substringBefore('?')) "webp" else "jpg"
-                val f = File(workDir, "${user}_$code$suffix.$ext").also { download(ctx, image, it) }
+        wanted.forEachIndexed { i, slot ->
+            onStep("Bajando ${i + 1} de ${wanted.size}…")
+            if (slot.video) {
+                files += File(workDir, "${user}_$code${slot.suffix}.mp4").also { download(ctx, slot.url, it) }
+            } else {
+                val ext = if (".webp" in slot.url.substringBefore('?')) "webp" else "jpg"
+                val f = File(workDir, "${user}_$code${slot.suffix}.$ext").also { download(ctx, slot.url, it) }
                 files += f
                 photos += f
             }
         }
-        if (files.isEmpty()) return null
 
-        val music = musicInfo(item)
+        val music = if (photosOnly) null else musicInfo(item)
         val audioUrl = music?.optJSONObject("music_asset_info")?.optString("progressive_download_url").orEmpty()
         if (photos.isNotEmpty() && audioUrl.isNotEmpty()) {
             onStep("Montando las fotos con su música…")

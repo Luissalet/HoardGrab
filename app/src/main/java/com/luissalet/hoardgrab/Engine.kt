@@ -89,7 +89,7 @@ object Errors {
             "unable to resolve host" in low || "network is unreachable" in low || "timed out" in low ||
                 "connection reset" in low || "failed to establish" in low ->
                 Failure("Sin conexión o la red ha fallado. Prueba otra vez.", false)
-            isNoVideo(text) -> Failure("Ese post no tiene vídeo.", false)
+            isNoVideo(text) -> Failure("Ese post no tiene vídeo ni fotos que se puedan bajar.", false)
             "unsupported url" in low ->
                 Failure("Ese enlace no es de un vídeo compatible.", false)
             "login" in low || "log in" in low || "logged-in" in low || "cookies" in low ||
