@@ -84,6 +84,7 @@ object Transfers {
     private lateinit var context: Context
 
     fun init(ctx: Context) {
+        if (::context.isInitialized) return
         context = ctx.applicationContext
         val raw = context.getSharedPreferences("downloads", 0).getString("queue", null) ?: return
         val restored = runCatching { QueueState.decode(raw) }.getOrNull() ?: return

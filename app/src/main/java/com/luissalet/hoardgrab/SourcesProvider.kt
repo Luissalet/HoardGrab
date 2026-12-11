@@ -9,7 +9,11 @@ import android.os.Process
 
 /** Read-only source list for the desktop bridge. Never expose gallery URIs or sessions. */
 class SourcesProvider : ContentProvider() {
-    override fun onCreate() = true
+    override fun onCreate(): Boolean {
+        // Providers are published before Application.onCreate on a cold start.
+        Transfers.init(requireNotNull(context))
+        return true
+    }
 
     override fun query(
         uri: Uri, projection: Array<out String>?, selection: String?,
