@@ -2,6 +2,7 @@ package com.luissalet.hoardgrab
 
 import android.Manifest
 import android.content.ClipboardManager
+import android.content.DialogInterface
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -12,6 +13,7 @@ import android.view.inputmethod.EditorInfo
 import android.widget.PopupMenu
 import android.widget.TextView
 import android.widget.Toast
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
@@ -25,10 +27,15 @@ import com.google.android.material.progressindicator.LinearProgressIndicator
 import com.google.android.material.snackbar.Snackbar
 import com.google.android.material.textfield.TextInputEditText
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 class MainActivity : AppCompatActivity() {
+    companion object {
+        const val REVIEW = "com.luissalet.hoardgrab.REVIEW"
+    }
+
     private lateinit var urlField: TextInputEditText
     private lateinit var jobCard: MaterialCardView
     private lateinit var jobTitle: TextView
@@ -39,6 +46,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var engineText: TextView
     private lateinit var empty: TextView
     private lateinit var adapter: HistoryAdapter
+    private var selection: AlertDialog? = null
     private var lastAutoPaste: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -65,6 +73,11 @@ class MainActivity : AppCompatActivity() {
         btnIg.setOnClickListener { account(Cookies.Site.INSTAGRAM) }
         findViewById<MaterialButton>(R.id.btnUpdate).setOnClickListener { updateEngine() }
 
+        findViewById<View>(R.id.btnSources).setOnClickListener {
+            val sources = History.sources(this)
+            if (sources.isNotEmpty()) selectLinks(sources, exporting = true)
+        }
+
         adapter = HistoryAdapter(lifecycleScope, ::openItem, ::itemMenu)
         findViewById<RecyclerView>(R.id.list).apply {
             layoutManager = LinearLayoutManager(this@MainActivity)
@@ -73,7 +86,10 @@ class MainActivity : AppCompatActivity() {
 
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
-                launch { GrabState.current.collect(::showJob) }
+                launch {
+                    combine(GrabState.current, GrabState.pending) { job, count -> job to count }
+                        .collect { (job, count) -> showJob(job, count) }
+                }
                 launch {
                     GrabState.historyTick.collect {
                         reloadHistory()
@@ -88,7 +104,7 @@ class MainActivity : AppCompatActivity() {
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
 
-        handleIncoming(intent)
+        if (savedInstanceState == null) handleIncoming(intent)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -97,8 +113,17 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun handleIncoming(intent: Intent?) {
-        val text = intent?.getStringExtra(Intent.EXTRA_TEXT) ?: intent?.dataString ?: return
-        Links.extract(text)?.let { urlField.setText(it) }
+        if (intent == null) return
+        val urls = Links.extractAll(intent.getCharSequenceExtra(Intent.EXTRA_TEXT) ?: intent.dataString)
+        if (urls.isEmpty()) return
+        selection?.dismiss()
+        urlField.setText(urls.joinToString("\n"))
+        if (urls.size > 1 && intent.getBooleanExtra(REVIEW, false)) selectLinks(urls)
+    }
+
+    override fun onDestroy() {
+        selection?.dismiss()
+        super.onDestroy()
     }
 
     override fun onResume() {
@@ -116,36 +141,87 @@ class MainActivity : AppCompatActivity() {
     private fun pasteClipboard(force: Boolean) {
         val cb = getSystemService(ClipboardManager::class.java)
         val text = cb.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this)
-        val url = Links.extract(text)
-        if (url == null) {
+        val urls = Links.extractAll(text)
+        if (urls.isEmpty()) {
             if (force) toast("No hay ningún enlace copiado")
             return
         }
-        if (!force && (url == lastAutoPaste || !Links.isSupported(url) || !urlField.text.isNullOrBlank())) return
-        // Don't offer again a link that is already downloaded.
-        if (!force && History.load(this).any { it.source == Links.normalize(url) }) {
-            lastAutoPaste = url
-            return
+        val key = urls.joinToString("\n")
+        if (!force && (key == lastAutoPaste || !urlField.text.isNullOrBlank())) return
+        lastAutoPaste = key
+        val paste = if (force) urls else {
+            val saved = History.sources(this).toSet()
+            urls.filter { Links.isSupported(it) && it !in saved }
         }
-        lastAutoPaste = url
-        urlField.setText(url)
-        urlField.setSelection(url.length)
+        if (paste.isEmpty()) return
+        urlField.setText(paste.joinToString("\n"))
+        urlField.setSelection(0)
     }
 
     private fun go() {
-        val url = Links.extract(urlField.text)
-        if (url == null) {
-            toast("Pega un enlace de X o Instagram")
-            return
+        val urls = Links.extractAll(urlField.text)
+        when (urls.size) {
+            0 -> toast("Pega un enlace de X o Instagram")
+            1 -> enqueue(urls)
+            else -> selectLinks(urls)
         }
-        DownloadService.enqueue(this, Links.normalize(url))
+    }
+
+    private fun enqueue(urls: List<String>) {
+        DownloadService.enqueue(this, urls)
         urlField.setText("")
     }
 
-    private fun showJob(job: GrabState.Current?) {
+    private fun selectLinks(urls: List<String>, exporting: Boolean = false) {
+        val saved = if (exporting) emptySet() else History.sources(this).toSet()
+        val checked = BooleanArray(urls.size) { exporting || (urls[it] !in saved && Links.isSupported(urls[it])) }
+        val labels = urls.map { url ->
+            val label = url.substringAfter("://").removePrefix("www.")
+            if (url in saved) "En historial · $label" else label
+        }
+        fun selected() = urls.filterIndexed { index, _ -> checked[index] }
+        val title = if (exporting) "Compartir enlaces" else "Descargar"
+        lateinit var dialog: AlertDialog
+        fun refresh() {
+            val count = checked.count { it }
+            dialog.setTitle("$title · $count de " + urls.size)
+            dialog.getButton(DialogInterface.BUTTON_POSITIVE).isEnabled = count > 0
+            dialog.getButton(DialogInterface.BUTTON_NEUTRAL)?.isEnabled = count > 0
+        }
+        val builder = MaterialAlertDialogBuilder(this)
+            .setTitle(title)
+            .setMultiChoiceItems(labels.toTypedArray(), checked) { _, i, value ->
+                checked[i] = value
+                refresh()
+            }
+            .setNegativeButton("Cancelar", null)
+            .setPositiveButton(if (exporting) "Copiar" else "Descargar") { _, _ ->
+                if (exporting) copyLinks(selected().joinToString("\n")) else enqueue(selected())
+            }
+        if (exporting) {
+            builder.setNeutralButton("Compartir") { _, _ ->
+                val send = Intent(Intent.ACTION_SEND).setType("text/plain")
+                    .putExtra(Intent.EXTRA_TEXT, selected().joinToString("\n"))
+                startActivity(Intent.createChooser(send, null))
+            }
+        }
+        dialog = builder.create()
+        selection = dialog
+        dialog.setOnDismissListener { if (selection === dialog) selection = null }
+        dialog.show()
+        refresh()
+    }
+
+    private fun copyLinks(text: String) {
+        getSystemService(ClipboardManager::class.java)
+            .setPrimaryClip(android.content.ClipData.newPlainText("enlaces", text))
+        lastAutoPaste = text
+        toast(if ('\n' in text) "Enlaces copiados" else "Enlace copiado")
+    }
+
+    private fun showJob(job: GrabState.Current?, pending: Int) {
         jobCard.visibility = if (job == null) View.GONE else View.VISIBLE
         if (job == null) return
-        val pending = GrabState.pending.value
         jobTitle.text = buildString {
             append("Descargando de ").append(job.platform)
             if (pending > 1) append("  ·  ").append(pending - 1).append(" en cola")
@@ -209,6 +285,7 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             val items = withContext(Dispatchers.IO) { History.load(this@MainActivity) }
             adapter.submit(items)
+            findViewById<View>(R.id.btnSources).visibility = if (items.isEmpty()) View.GONE else View.VISIBLE
             empty.visibility = if (items.isEmpty()) View.VISIBLE else View.GONE
         }
     }
@@ -237,12 +314,7 @@ class MainActivity : AppCompatActivity() {
                         ),
                     )
                     2 -> runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(item.source))) }
-                    3 -> {
-                        getSystemService(ClipboardManager::class.java)
-                            .setPrimaryClip(android.content.ClipData.newPlainText("enlace", item.source))
-                        lastAutoPaste = item.source
-                        toast("Enlace copiado")
-                    }
+                    3 -> copyLinks(item.source)
                     4 -> History.remove(this@MainActivity, item.uri)
                     5 -> {
                         val ok = runCatching { contentResolver.delete(Uri.parse(item.uri), null, null) }.getOrDefault(0) > 0

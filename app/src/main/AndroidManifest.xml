@@ -46,6 +46,13 @@
             android:name=".LoginActivity"
             android:exported="false" />
 
+        <!-- The local MCP bridge reads source URLs via the paired ADB shell. -->
+        <provider
+            android:name=".SourcesProvider"
+            android:authorities="com.luissalet.hoardgrab.sources"
+            android:exported="true"
+            android:permission="android.permission.DUMP" />
+
         <service
             android:name=".DownloadService"
             android:exported="false"

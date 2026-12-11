@@ -102,6 +102,9 @@ object History {
         }
     }
 
+    fun sources(ctx: Context): List<String> = load(ctx).map { Links.normalize(it.source) }
+        .filter { it.isNotBlank() }.distinct()
+
     private fun store(ctx: Context, items: List<Item>) {
         val arr = JSONArray()
         items.take(MAX).forEach {

@@ -11,23 +11,22 @@ import androidx.core.content.ContextCompat
 import com.yausername.youtubedl_android.YoutubeDL
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.util.ArrayDeque
 import java.util.UUID
 
 /** Runs the queue of links one after another in the foreground, so a share keeps going with the app closed. */
 class DownloadService : Service() {
     companion object {
-        const val EXTRA_URL = "url"
+        private const val EXTRA_URLS = "urls"
         const val ACTION_CANCEL = "com.luissalet.hoardgrab.CANCEL"
 
-        fun enqueue(ctx: Context, url: String) {
-            ContextCompat.startForegroundService(ctx, Intent(ctx, DownloadService::class.java).putExtra(EXTRA_URL, url))
+        fun enqueue(ctx: Context, urls: List<String>) {
+            val intent = Intent(ctx, DownloadService::class.java).putStringArrayListExtra(EXTRA_URLS, ArrayList(urls))
+            ContextCompat.startForegroundService(ctx, intent)
         }
 
         fun cancel(ctx: Context) {
@@ -35,10 +34,9 @@ class DownloadService : Service() {
         }
     }
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val lock = Any()
-    private val queue = ArrayDeque<String>()
-    private var worker: Job? = null
+    // Confine queue mutations and stopSelf to the main thread. The active URL stays first.
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val queue = linkedSetOf<String>()
     private var lastStartId = 0
     @Volatile private var currentId: String? = null
     @Volatile private var lastNotify = 0L
@@ -48,40 +46,41 @@ class DownloadService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         lastStartId = startId
-        ServiceCompat.startForeground(
-            this, Notifs.ID_PROGRESS,
-            Notifs.progress(this, "Hoard Grab", "Preparando…", -1f, queue.size + 1),
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
-        )
         if (intent?.action == ACTION_CANCEL) {
             currentId?.let { Engine.cancel(it) }
-            if (worker == null) finish()
+            if (queue.isEmpty()) finish()
             return START_NOT_STICKY
         }
-        val url = intent?.getStringExtra(EXTRA_URL)
-        synchronized(lock) {
-            if (url != null) queue.addLast(url)
-            GrabState.pending.value = queue.size + if (currentId != null) 1 else 0
-            if (worker == null && queue.isNotEmpty()) worker = scope.launch { runQueue() }
+        val incoming = intent?.getStringArrayListExtra(EXTRA_URLS).orEmpty()
+        val previous = queue.size
+        queue.addAll(incoming)
+        if (queue.size < previous + incoming.size) GrabState.messages.tryEmit("Se han omitido enlaces que ya estaban en cola")
+        GrabState.pending.value = queue.size
+        if (previous == 0) {
+            ServiceCompat.startForeground(
+                this, Notifs.ID_PROGRESS,
+                Notifs.progress(this, "Hoard Grab", "Preparando…", -1f, queue.size),
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
+            )
+            scope.launch { runQueue() }
         }
-        if (url == null && worker == null) finish()
         return START_NOT_STICKY
     }
 
     private suspend fun runQueue() {
-        while (true) {
-            val url = synchronized(lock) {
-                queue.pollFirst().also { if (it == null) worker = null }
-            } ?: break
-            GrabState.pending.value = queue.size + 1
-            runCatching { process(url) }.onFailure {
-                GrabState.messages.tryEmit("Error: ${it.message}")
+        while (queue.isNotEmpty()) {
+            val url = queue.first()
+            withContext(Dispatchers.IO) {
+                runCatching { process(url) }.onFailure {
+                    GrabState.messages.tryEmit("Error: ${it.message}")
+                }
             }
+            currentId = null
+            queue.remove(url)
+            GrabState.pending.value = queue.size
         }
-        currentId = null
         GrabState.current.value = null
-        GrabState.pending.value = 0
-        withContext(Dispatchers.Main) { finish() }
+        finish()
     }
 
     private fun finish() {

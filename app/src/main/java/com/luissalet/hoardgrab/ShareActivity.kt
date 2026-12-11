@@ -5,17 +5,22 @@ import android.content.Intent
 import android.os.Bundle
 import android.widget.Toast
 
-/** Target of "Share → Hoard Grab": queues the link and gets out of the way. */
+/** Keep a single share instant. Review several downloads together. */
 class ShareActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val text = intent?.getStringExtra(Intent.EXTRA_TEXT) ?: intent?.dataString
-        val url = Links.extract(text)
-        if (url == null) {
-            Toast.makeText(this, "No hay ningún enlace en lo compartido", Toast.LENGTH_SHORT).show()
-        } else {
-            DownloadService.enqueue(this, Links.normalize(url))
-            Toast.makeText(this, "Descargando de ${Links.platform(url)}…", Toast.LENGTH_SHORT).show()
+        val urls = Links.extractAll(intent?.getCharSequenceExtra(Intent.EXTRA_TEXT) ?: intent?.dataString)
+        when (urls.size) {
+            0 -> Toast.makeText(this, "No hay ningún enlace en lo compartido", Toast.LENGTH_SHORT).show()
+            1 -> {
+                DownloadService.enqueue(this, urls)
+                Toast.makeText(this, "Descargando de " + Links.platform(urls.first()) + "…", Toast.LENGTH_SHORT).show()
+            }
+            else -> startActivity(
+                Intent(this, MainActivity::class.java)
+                    .putExtra(Intent.EXTRA_TEXT, urls.joinToString("\n"))
+                    .putExtra(MainActivity.REVIEW, true),
+            )
         }
         finish()
     }

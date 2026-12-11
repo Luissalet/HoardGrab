@@ -1,6 +1,6 @@
 package com.luissalet.hoardgrab
 
-import android.net.Uri
+import java.net.URI
 
 /** Finding and cleaning the link inside shared text ("Mira esto https://x.com/... vía @app"). */
 object Links {
@@ -12,15 +12,19 @@ object Links {
     )
     private val IG_HOSTS = setOf("instagram.com", "instagr.am", "ddinstagram.com", "m.instagram.com")
 
-    fun extract(text: CharSequence?): String? {
-        val raw = URL_RE.find(text ?: return null)?.value ?: return null
-        return raw.trimEnd('.', ',', ')', ']', '!', ';', '»', '"')
-    }
+    /** Preserve order and collapse mirrors before offering a batch. */
+    fun extractAll(text: CharSequence?): List<String> = URL_RE.findAll(text ?: "")
+        .map { it.value.trimEnd('.', ',', ')', ']', '!', ';', '»', '"', '…', '}', '›') }
+        .filter { host(parse(it)).isNotEmpty() }
+        .map(::normalize)
+        .distinct()
+        .toList()
 
-    private fun host(url: String): String =
-        (Uri.parse(url).host ?: "").lowercase().removePrefix("www.")
+    private fun parse(url: String) = runCatching { URI(url) }.getOrNull()
 
-    fun platform(url: String): String = when (host(url)) {
+    private fun host(uri: URI?): String = uri?.host.orEmpty().lowercase().removePrefix("www.")
+
+    fun platform(url: String): String = when (host(parse(url))) {
         in X_HOSTS, "t.co" -> "X"
         in IG_HOSTS -> "Instagram"
         else -> "Web"
@@ -28,10 +32,9 @@ object Links {
 
     /** Mirror domains back to the real site and drop tracking query strings. */
     fun normalize(url: String): String {
-        val uri = Uri.parse(url)
-        val h = host(url)
-        val path = uri.encodedPath ?: ""
-        return when (h) {
+        val uri = parse(url) ?: return url
+        val path = uri.rawPath.orEmpty()
+        return when (host(uri)) {
             in X_HOSTS -> "https://x.com$path"
             in IG_HOSTS -> "https://www.instagram.com$path"
             else -> url

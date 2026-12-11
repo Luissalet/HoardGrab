@@ -2,7 +2,8 @@
 <resources>
     <string name="app_name">Hoard Grab</string>
     <string name="share_label">Hoard Grab</string>
-    <string name="url_hint">Enlace de X o Instagram</string>
+    <string name="url_hint">Enlaces de X o Instagram</string>
+    <string name="export_sources">Compartir enlaces</string>
     <string name="paste">Pegar</string>
     <string name="download">Descargar</string>
     <string name="cancel">Cancelar</string>
