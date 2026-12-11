@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.Grab" parent="Theme.Material3.Dark.NoActionBar">
+    <style name="Theme.Grab" parent="Theme.Material3.DayNight.NoActionBar">
         <item name="colorPrimary">@color/gold</item>
         <item name="colorOnPrimary">@color/on_gold</item>
         <item name="colorPrimaryContainer">@color/gold_dim</item>

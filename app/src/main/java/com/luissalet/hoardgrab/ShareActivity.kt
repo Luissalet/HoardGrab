@@ -10,11 +10,12 @@ class ShareActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val urls = Links.extractAll(intent?.getCharSequenceExtra(Intent.EXTRA_TEXT) ?: intent?.dataString)
-        when (urls.size) {
-            0 -> Toast.makeText(this, "No hay ningún enlace en lo compartido", Toast.LENGTH_SHORT).show()
-            1 -> {
+        val quick = Preferences.prefs(this).getBoolean("quick", true)
+        when {
+            urls.isEmpty() -> Toast.makeText(this, "No hay ningún enlace en lo compartido", Toast.LENGTH_SHORT).show()
+            urls.size == 1 && quick && urls.first() !in History.sources(this) -> {
                 DownloadService.enqueue(this, urls)
-                Toast.makeText(this, "Descargando de " + Links.platform(urls.first()) + "…", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, if (Transfers.state.value.hold.isBlank()) "Descargando de " + Links.platform(urls.first()) + "…" else "En cola · descarga en pausa", Toast.LENGTH_SHORT).show()
             }
             else -> startActivity(
                 Intent(this, MainActivity::class.java)

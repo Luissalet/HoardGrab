@@ -37,6 +37,8 @@ class HistoryAdapter(
         notifyDataSetChanged()
     }
 
+    fun at(index: Int) = items.getOrNull(index)
+
     override fun getItemCount() = items.size
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int) =
@@ -44,9 +46,9 @@ class HistoryAdapter(
 
     override fun onBindViewHolder(h: VH, position: Int) {
         val item = items[position]
-        h.title.text = item.title.ifBlank { item.name }
+        h.title.text = (if (item.favorite) "★ " else "") + item.title.ifBlank { item.name }
         val ago = DateUtils.getRelativeTimeSpanString(item.ts, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS)
-        h.sub.text = listOf(item.platform, item.author, ago.toString()).filter { it.isNotBlank() }.joinToString("  ·  ")
+        h.sub.text = listOf(item.collection, item.platform, item.author, ago.toString()).filter { it.isNotBlank() }.joinToString("  ·  ")
         h.itemView.setOnClickListener { onOpen(item) }
         h.itemView.setOnLongClickListener { onMenu(item, h.more); true }
         h.more.setOnClickListener { onMenu(item, it) }

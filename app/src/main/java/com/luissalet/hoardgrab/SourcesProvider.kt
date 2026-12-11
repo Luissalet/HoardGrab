@@ -18,6 +18,13 @@ class SourcesProvider : ContentProvider() {
         if (Binder.getCallingUid() != Process.SHELL_UID && Binder.getCallingUid() != Process.myUid()) {
             throw SecurityException("Only the paired shell can request sources")
         }
+        if (uri.path == "/queue") {
+            val state = Transfers.state.value
+            val row = MatrixCursor(arrayOf("ready", "failed", "paused", "active"))
+            row.addRow(arrayOf<Any>(state.ready.size, state.items.size - state.ready.size,
+                state.hold.isNotBlank(), GrabState.current.value != null))
+            return row
+        }
         require(uri.path == "/history")
         val rows = MatrixCursor(arrayOf("source"))
         History.sources(requireNotNull(context)).forEach { rows.addRow(arrayOf(it)) }

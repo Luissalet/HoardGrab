@@ -21,12 +21,19 @@ import java.util.UUID
 /** Runs the queue of links one after another in the foreground, so a share keeps going with the app closed. */
 class DownloadService : Service() {
     companion object {
-        private const val EXTRA_URLS = "urls"
         const val ACTION_CANCEL = "com.luissalet.hoardgrab.CANCEL"
 
-        fun enqueue(ctx: Context, urls: List<String>) {
-            val intent = Intent(ctx, DownloadService::class.java).putStringArrayListExtra(EXTRA_URLS, ArrayList(urls))
-            ContextCompat.startForegroundService(ctx, intent)
+        fun enqueue(ctx: Context, urls: List<String>, format: Format? = null, selection: String = "") {
+            val incoming = urls.map { Transfer(it, format ?: Preferences.format(ctx, Links.platform(it)), selection = selection) }
+            val before = Transfers.state.value.ready.size
+            Transfers.update { it.add(incoming) }
+            val state = Transfers.state.value
+            if (state.ready.size < before + urls.size) GrabState.messages.tryEmit("Ya hay enlaces en cola")
+            if (state.hold.isEmpty()) start(ctx)
+        }
+
+        fun start(ctx: Context) {
+            ContextCompat.startForegroundService(ctx, Intent(ctx, DownloadService::class.java))
         }
 
         fun cancel(ctx: Context) {
@@ -34,9 +41,9 @@ class DownloadService : Service() {
         }
     }
 
-    // Confine queue mutations and stopSelf to the main thread. The active URL stays first.
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
-    private val queue = linkedSetOf<String>()
+    private var running = false
+    @Volatile private var canceled = false
     private var lastStartId = 0
     @Volatile private var currentId: String? = null
     @Volatile private var lastNotify = 0L
@@ -47,19 +54,17 @@ class DownloadService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         lastStartId = startId
         if (intent?.action == ACTION_CANCEL) {
-            currentId?.let { Engine.cancel(it) }
-            if (queue.isEmpty()) finish()
+            if (running) {
+                canceled = true
+                currentId?.let { Engine.cancel(it) }
+            } else finish()
             return START_NOT_STICKY
         }
-        val incoming = intent?.getStringArrayListExtra(EXTRA_URLS).orEmpty()
-        val previous = queue.size
-        queue.addAll(incoming)
-        if (queue.size < previous + incoming.size) GrabState.messages.tryEmit("Se han omitido enlaces que ya estaban en cola")
-        GrabState.pending.value = queue.size
-        if (previous == 0) {
+        if (!running) {
+            running = true
             ServiceCompat.startForeground(
                 this, Notifs.ID_PROGRESS,
-                Notifs.progress(this, "Hoard Grab", "Preparando…", -1f, queue.size),
+                Notifs.progress(this, "Hoard Grab", "Preparando…", -1f, GrabState.pending.value),
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
             )
             scope.launch { runQueue() }
@@ -68,18 +73,39 @@ class DownloadService : Service() {
     }
 
     private suspend fun runQueue() {
-        while (queue.isNotEmpty()) {
-            val url = queue.first()
-            withContext(Dispatchers.IO) {
-                runCatching { process(url) }.onFailure {
-                    GrabState.messages.tryEmit("Error: ${it.message}")
+        while (Transfers.state.value.hold.isEmpty()) {
+            val item = Transfers.state.value.ready.firstOrNull() ?: break
+            val hold = Preferences.hold(this)
+            if (hold != null) {
+                Transfers.update { it.copy(hold = hold) }
+                GrabState.messages.tryEmit(hold)
+                break
+            }
+            val id = UUID.randomUUID().toString()
+            currentId = id
+            canceled = false
+            report(id, item.url, item.site, -1f, "Preparando el motor…", true)
+            val error = withContext(Dispatchers.IO) {
+                try {
+                    process(item, id)
+                    null
+                } catch (_: YoutubeDL.CanceledException) {
+                    null
+                } catch (e: Exception) {
+                    if (canceled) null else e.message?.take(240) ?: "No se pudo completar la descarga."
+                } finally {
+                    File(cacheDir, "grab/$id").deleteRecursively()
                 }
             }
+            if (error != null) {
+                runCatching { Notifs.failed(this, (id.hashCode() and 0x7fffffff) or 2, error) }
+                GrabState.messages.tryEmit(error)
+            } else if (canceled) GrabState.messages.tryEmit("Descarga cancelada")
+            Transfers.update { it.finish(item, error) }
             currentId = null
-            queue.remove(url)
-            GrabState.pending.value = queue.size
         }
         GrabState.current.value = null
+        running = false
         finish()
     }
 
@@ -102,12 +128,10 @@ class DownloadService : Service() {
         }
     }
 
-    private fun process(url: String) {
-        val jobId = UUID.randomUUID().toString()
+    private fun process(item: Transfer, jobId: String) {
+        val url = item.url
         val notifId = (jobId.hashCode() and 0x7fffffff) or 2
         val platform = Links.platform(url)
-        currentId = jobId
-        report(jobId, url, platform, -1f, "Preparando el motor…", force = true)
         Engine.ensureInit(this)
         if (System.currentTimeMillis() - Engine.lastUpdate(this) > 24L * 3600 * 1000) {
             report(jobId, url, platform, -1f, "Actualizando yt-dlp…", force = true)
@@ -120,25 +144,25 @@ class DownloadService : Service() {
         var extraPhotos: InstaPhotos.Result? = null
         needsLogin = false
         while (true) {
+            if (canceled) return
             work.deleteRecursively()
             work.mkdirs()
             report(jobId, url, platform, -1f, "Buscando el vídeo…", force = true)
             try {
-                Engine.download(this, url, jobId, work) { p, line ->
+                Engine.download(this, url, jobId, work, item.format, item.selection) { p, line ->
                     report(jobId, url, platform, if (p > 0f) p else -1f, line.trim())
                 }
                 // A carousel that mixes clips and photos: yt-dlp kept the clips, add the photos.
-                if (platform == "Instagram" && InstaPhotos.isCarouselLink(url)) {
+                if (!canceled && item.selection.isEmpty() && item.format != Format.AUDIO && platform == "Instagram" && InstaPhotos.isCarouselLink(url)) {
                     extraPhotos = instagramPhotos(jobId, url, platform, work, photosOnly = true)
                 }
                 break
             } catch (e: YoutubeDL.CanceledException) {
-                work.deleteRecursively()
-                GrabState.messages.tryEmit("Descarga cancelada")
                 return
             } catch (e: Exception) {
-                if (currentId == null) return
+                if (canceled) return
                 val failure = Errors.classify(e.message, platform)
+                if (item.format == Format.AUDIO || item.selection.isNotEmpty()) error(failure.message)
                 val noVideo = Errors.isNoVideo(e.message)
                 // A photo post is not a yt-dlp failure: read it straight from Instagram.
                 if (platform == "Instagram" && noVideo) {
@@ -162,12 +186,11 @@ class DownloadService : Service() {
                 work.deleteRecursively()
                 val message = if (platform == "Instagram" && needsLogin && noVideo)
                     "Para bajar fotos de Instagram inicia sesión en «Cuentas» y repite." else failure.message
-                Notifs.failed(this, notifId, message)
-                GrabState.messages.tryEmit(message)
-                return
+                error(message)
             }
         }
 
+        if (canceled) return
         report(jobId, url, platform, 100f, "Guardando en la galería…", force = true)
         val rows = File(work, "meta.tsv").takeIf { it.exists() }?.readLines().orEmpty()
             .mapNotNull { line -> line.split('\t', limit = 4).takeIf { it.size >= 4 } }
@@ -178,7 +201,7 @@ class DownloadService : Service() {
             .forEach { Mp4Fix.clearCttsFlags(it) }
         // X serves GIFs as silent clips; save them as real GIFs that loop.
         for (row in rows) {
-            if ("/tweet_video/" !in row[2]) continue
+            if (item.format == Format.AUDIO || "/tweet_video/" !in row[2]) continue
             val clip = File(row[0]).takeIf { it.exists() } ?: continue
             report(jobId, url, platform, 100f, "Convirtiendo a GIF…", force = true)
             val gif = GifMaker.fromVideo(clip) ?: continue
@@ -187,26 +210,44 @@ class DownloadService : Service() {
         }
         val files = photoPost?.files?.filter { it.exists() }
             ?: work.walkTopDown().filter { MediaSaver.isMedia(it) }.sortedBy { it.name }.toList()
-        if (files.isEmpty()) {
-            work.deleteRecursively()
-            val msg = "No se ha encontrado nada que guardar en ese enlace."
-            Notifs.failed(this, notifId, msg)
-            GrabState.messages.tryEmit(msg)
+        if (canceled) return
+        if (files.isEmpty()) error("No se ha encontrado nada que guardar en ese enlace.")
+        val now = System.currentTimeMillis()
+        val saved = mutableListOf<Pair<File, Saved>>()
+        val dedup = Preferences.prefs(this).getBoolean("dedup", false)
+        val known = if (dedup) History.load(this).groupBy { it.digest } else emptyMap()
+        val fingerprints = mutableMapOf<File, String>()
+        try {
+            for (file in files) {
+                if (canceled) error("Descarga cancelada")
+                val digest = MediaSaver.digest(file)
+                if (dedup && (digest in fingerprints.values || known[digest].orEmpty().any { other ->
+                        runCatching {
+                            contentResolver.openFileDescriptor(android.net.Uri.parse(other.uri), "r")?.use { true } == true
+                        }.getOrDefault(false)
+                    })) continue
+                fingerprints[file] = digest
+                val author = meta[file.name]?.first.orEmpty()
+                saved += file to MediaSaver.save(this, file, platform, author)
+            }
+        } catch (e: Exception) {
+            saved.forEach { (_, s) -> runCatching { contentResolver.delete(s.uri, null, null) } }
+            throw e
+        }
+        if (saved.isEmpty()) {
+            GrabState.messages.tryEmit("Ya tienes estos archivos en la biblioteca")
             return
         }
-        val now = System.currentTimeMillis()
-        val saved = files.map { f -> f to MediaSaver.save(this, f) }
         History.add(this, saved.map { (f, s) ->
             val (author, title) = meta[f.name] ?: ("" to "")
-            History.Item(s.uri.toString(), s.name, s.mime, title, author, platform, url, now)
+            History.Item(s.uri.toString(), s.name, s.mime, title, author, platform, url, now, digest = fingerprints.getValue(f))
         })
         work.deleteRecursively()
-        val author = meta[files.first().name]?.first.orEmpty()
-        Notifs.done(this, notifId, saved.first().second, saved.size, author)
+        val author = meta[saved.first().first.name]?.first.orEmpty()
+        runCatching { Notifs.done(this, notifId, saved.first().second, saved.size, author) }
         GrabState.messages.tryEmit(
             if (saved.size > 1) "${saved.size} archivos guardados" else "Guardado en ${MediaSaver.folderOf(saved.first().second.mime)}",
         )
-        currentId = null
     }
 
     private fun tweetPhotos(jobId: String, url: String, platform: String, work: File): InstaPhotos.Result? {
@@ -233,7 +274,14 @@ class DownloadService : Service() {
         }
     }
 
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        Transfers.update { it.copy(hold = "Android ha detenido la descarga. Pulsa Reanudar para reintentar.") }
+        finish()
+    }
+
     override fun onDestroy() {
+        canceled = true
+        if (running) GrabState.current.value = null
         currentId?.let { Engine.cancel(it) }
         scope.cancel()
         super.onDestroy()

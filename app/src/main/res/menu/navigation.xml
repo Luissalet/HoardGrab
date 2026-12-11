@@ -1,0 +1,6 @@
+<menu xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:id="@+id/navHome" android:title="Descargar" android:icon="@drawable/ic_stat_grab" />
+    <item android:id="@+id/navQueue" android:title="Cola" android:icon="@drawable/ic_queue" />
+    <item android:id="@+id/navLibrary" android:title="Biblioteca" android:icon="@drawable/ic_library" />
+    <item android:id="@+id/navSettings" android:title="Ajustes" android:icon="@drawable/ic_settings" />
+</menu>

@@ -55,13 +55,26 @@ object Engine {
         url: String,
         jobId: String,
         workDir: File,
+        format: Format,
+        selection: String,
         onProgress: (Float, String) -> Unit,
     ) {
         ensureInit(ctx)
         val req = YoutubeDLRequest(url)
         req.addOption("--no-mtime")
-        req.addOption("-f", FORMAT)
-        req.addOption("--merge-output-format", "mp4")
+        if (selection.isNotEmpty()) req.addOption("--playlist-items", selection)
+        if (Links.platform(url) == "YouTube") req.addOption("--no-playlist")
+        if (format == Format.AUDIO) {
+            req.addOption("-f", "ba[ext=m4a]/ba/b")
+            req.addOption("-x")
+            req.addOption("--audio-format", "m4a")
+        } else {
+            val height = if (format == Format.HD) 1080 else 720
+            val selector = if (format == Format.AUTO) FORMAT else
+                "bv*[height<=?$height][vcodec^=avc]+ba[ext=m4a]/b[height<=?$height]/bv*[height<=?$height]+ba"
+            req.addOption("-f", selector)
+            req.addOption("--merge-output-format", "mp4")
+        }
         req.addOption("-o", File(workDir, "%(uploader_id,uploader,extractor)s_%(id)s%(playlist_index&_{}|)s.%(ext)s").absolutePath)
         req.addCommands(
             listOf("--print-to-file", "after_move:%(filepath)s\t%(uploader,uploader_id|)s\t%(url|)s\t%(title|)s", File(workDir, "meta.tsv").absolutePath),
@@ -84,7 +97,7 @@ object Errors {
     fun classify(raw: String?, platform: String): Failure {
         val text = raw.orEmpty()
         val low = text.lowercase()
-        val account = if (platform == "Instagram") "Instagram" else "X"
+        val account = if (platform == "Web") "La web" else platform
         return when {
             "unable to resolve host" in low || "network is unreachable" in low || "timed out" in low ||
                 "connection reset" in low || "failed to establish" in low ->
@@ -95,11 +108,13 @@ object Errors {
             "login" in low || "log in" in low || "logged-in" in low || "cookies" in low ||
                 "authentication" in low || "sensitive" in low || "nsfw" in low || "age-restricted" in low ||
                 "private" in low || "not available" in low && platform == "Instagram" ->
-                Failure("Hace falta la sesión de $account (cuenta privada, contenido sensible o límite de la plataforma). Inicia sesión en «Cuentas» y repite.", true)
+                if (platform !in listOf("Instagram", "X"))
+                    Failure("$account requiere acceso. Prueba con un enlace público.", false)
+                else Failure("Hace falta la sesión de $account (cuenta privada, contenido sensible o límite de la plataforma). Inicia sesión en «Cuentas» y repite.", true)
             "http error 404" in low || "does not exist" in low || "has been deleted" in low ->
                 Failure("El post no existe o lo han borrado.", false)
             "http error 429" in low || "rate" in low && "limit" in low ->
-                Failure("$account está limitando las descargas. Espera un poco o inicia sesión.", true)
+                Failure("$account está limitando las descargas. Espera un poco y reintenta.", true)
             "http error 403" in low ->
                 Failure("La plataforma ha rechazado la descarga (403).", true)
             else -> Failure(lastLine(text).ifEmpty { "Error desconocido de yt-dlp." }, true)

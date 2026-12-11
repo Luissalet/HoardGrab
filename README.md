@@ -1,24 +1,26 @@
 # Hoard Grab
 
-Android app that downloads videos, GIFs and photos from X (Twitter) and Instagram straight into the phone gallery. It is the mobile counterpart of the Links hoard downloader: the same engine (yt-dlp, H.264 + AAC first so every player opens the file) and the same idea of reusing a signed-in session through cookies.
+Android app for saving videos, photos, GIFs and audio to the phone gallery. Downloads, queue management, search and playback run on Android. No desktop service is required.
 
 ## What it does
 
-- **Share → Hoard Grab** starts one download immediately. Share several links in the same text to review them together. Mirrors and tracking variants of the same URL appear once. Already saved URLs and sites other than X or Instagram start unchecked. Tick them to download them anyway.
-- **Paste** one or more links and tap *Descargar*. The app also suggests copied X and Instagram links missing from history when the field is empty.
-- Saves to `Movies/Hoard Grab` (photos and GIFs to `Pictures/Hoard Grab`), so it shows up in Google Photos / the gallery. Posts with several videos save all of them.
+- **Share → Hoard Grab** starts one new download immediately by default. Share multiple links to choose what to save. The app recognizes X, Instagram, YouTube, TikTok, Reddit, Facebook, Pinterest, Bluesky, Vimeo, Twitch and SoundCloud, including common short links. Other HTTP(S) links can be selected manually. Actual availability depends on the extractor and the public content.
+- **Descargar** accepts a pasted list, merges repeated links and offers to reopen previously saved posts. *Vista previa* asks the extractor for the title, author, duration and thumbnail when available. Choose individual entries when the extractor returns a list. A direct download is still possible when preview metadata is unavailable.
+- **Formato** overrides the default for one batch. Choose the original automatic selection, a 1080p or 720p target, or M4A audio. Automatic mode prefers H.264 and AAC. A video link with a YouTube playlist parameter targets the individual video.
+- Files go to `Movies/Hoard Grab`, `Pictures/Hoard Grab` or `Music/Hoard Grab` according to media type.
 - **GIFs from X** are saved as real GIFs that loop. X serves them as silent clips that Android cannot read as they come (the gallery shows a broken 0-second video); the app repairs the clip and converts it.
 - **Photo posts on X** are saved as photos at their original size, all of them when there are several. No sign-in needed.
 - **Instagram photo posts**, single or carousel, are saved as photos. When the post has a song, the app also saves a video of the photos over that song, with the same excerpt the post plays. A carousel that mixes videos and photos saves both. This needs the Instagram session.
 - **Accounts**: sign in to X and Instagram inside the app (username and password; Google sign-in does not work inside an embedded browser). The session is used for private accounts, sensitive content and rate limits. Public posts work without signing in.
-- **Queue** downloads one link at a time, skips URLs already in progress or waiting, and lets you cancel the current download from the notification.
-- **History** with thumbnails: tap to play; the ⋮ menu shares the file, opens the original post, copies the link, removes it from the list or deletes the file.
+- **Cola** keeps pending and failed downloads on the device. Tap an entry to move it next, remove it, cancel the current download or retry an error. Pausing lets the current item finish. After a restart, tap *Reanudar* to restart interrupted items from the beginning.
+- **Biblioteca** plays videos, audio, images and animated GIFs. Search by title, file, author, site, collection or URL. Combine favorites with type, site, collection and date filters. Swipe right to toggle a favorite. The menu also opens an external player, shares the file, opens the post, copies its URL, removes the entry or deletes the file after confirmation. The history retains 300 recent unfiled items plus favorites and collections.
+- **Ajustes** controls quick sharing, global and per-site formats, light/dark/system appearance, a platform filename prefix and subfolders by author, site or month. Optional Wi-Fi, battery and free-space checks apply before each download. Resume manually after a condition clears. Optional duplicate detection compares the SHA-256 of newly saved files against accessible files with a recorded hash in the library.
 - **yt-dlp updates itself** every 24 h before a download, and retries once after updating when a download fails. *Actualizar yt-dlp* forces it.
 - Readable errors in Spanish (nothing to save in the post, needs sign-in, deleted post, rate limit, no connection).
 
 ## Share sources with Links Hoard
 
-Tap *Compartir enlaces* above the history. Select the posts, then use *Copiar* to paste the list into the Links Hoard inbox or *Compartir* to send it as plain text. Each source appears once, including posts saved as multiple files. The individual file menu still shares the media itself.
+Tap *Compartir enlaces* in the library (filters apply). Select the posts, then use *Copiar* to paste the list into the Links Hoard inbox or *Compartir* to send it as plain text. Each source appears once, including posts saved as multiple files. The individual file menu still shares the media itself.
 
 ## Faustus and MCP
 
@@ -26,6 +28,7 @@ Install the app and pair the device for USB debugging. On the computer, use Pyth
 
 - `grab_prepare` takes a list of HTTP(S) addresses in `urls` and opens the app for review. The user starts the download on the phone. A successful response confirms delivery to Android.
 - `grab_sources` reads unique source URLs from the paired device, newest first. It defaults to 30 entries. Use `limit` and `offset` to page through results until `next_offset` is null. Pass the returned `import_links` object directly to the Links Hoard `import_links` tool when it is present. Importing is a separate action.
+- `grab_queue` reports pending and failed counts, pause state and activity. The pending count includes the active job.
 - Android clients can send plain text via `ACTION_SEND` and `Intent.EXTRA_TEXT`. The read-only history query at `content://com.luissalet.hoardgrab.sources/history` is restricted to the app and ADB shell. It exposes source URLs only. No account session or media files are transferred.
 
 ## Install on the phone
@@ -51,7 +54,10 @@ Requirements on the PC: Android Studio (its bundled JDK and the Android SDK).
 
 | File | Role |
 | --- | --- |
-| `MainActivity.kt` | Link field, paste, accounts, current download, history |
+| `MainActivity.kt`, `Controls.kt` | Navigation, sharing, accounts, download choices and settings |
+| `Queue.kt` | Persistent queue and download preferences |
+| `Library.kt`, `ViewerActivity.kt` | Search, filtering, collections and media playback |
+| `Preview.kt` | Extractor metadata and multi-item selection |
 | `ShareActivity.kt` | Receives shared links and opens review for batches |
 | `DownloadService.kt` | Foreground queue, progress notification, retry after update, saving |
 | `Engine.kt` | yt-dlp setup, update, download options, error classification |
@@ -68,7 +74,8 @@ Requirements on the PC: Android Studio (its bundled JDK and the Android SDK).
 
 ## Limits
 
-- Videos are whatever yt-dlp supports for X and Instagram; stories and highlights need a signed-in session.
+- Login is available for X and Instagram only. Other sites depend on public access and extractor support. Some formats and posts require credentials or are unavailable.
+- The photo fallbacks for X and Instagram run on direct downloads. A preview only lists the entries returned by the video extractor. A resolution target cannot resize a single fixed-format source.
 - Photos on X come from X's public tweet endpoint; if X stops serving it, photo posts fail with "no video or photos". Mixed carousels on Instagram need the signed-in session to get their photos.
 - GIFs are saved at up to 480 px wide and 20 frames per second, and are much larger than the clip they come from.
 - No Play Store distribution: it is installed from the PC.

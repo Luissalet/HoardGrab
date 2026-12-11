@@ -69,5 +69,16 @@ def grab_sources(limit: int = 30, offset: int = 0) -> dict:
     }
 
 
+@server.tool()
+def grab_queue() -> dict:
+    """Read counts from the Android queue. Ready includes the active download, if any."""
+    output = shell("content", "query", "--uri", "content://" + PACKAGE + ".sources/queue")
+    match = re.fullmatch(r"Row: 0 ready=(\d+), failed=(\d+), paused=(true|false), active=(true|false)", output)
+    if not match:
+        raise RuntimeError("Could not read the queue. Check that Hoard Grab 1.4 or newer is installed.")
+    ready, failed, paused, active = match.groups()
+    return {"ready": int(ready), "failed": int(failed), "paused": paused == "true", "active": active == "true"}
+
+
 if __name__ == "__main__":
     server.run()

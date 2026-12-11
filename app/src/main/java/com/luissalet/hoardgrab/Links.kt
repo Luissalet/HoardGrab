@@ -24,16 +24,35 @@ object Links {
 
     private fun host(uri: URI?): String = uri?.host.orEmpty().lowercase().removePrefix("www.")
 
-    fun platform(url: String): String = when (host(parse(url))) {
+    private val sites = mapOf(
+        "youtube.com" to "YouTube", "youtu.be" to "YouTube", "youtube-nocookie.com" to "YouTube",
+        "tiktok.com" to "TikTok", "reddit.com" to "Reddit", "redd.it" to "Reddit",
+        "facebook.com" to "Facebook", "fb.watch" to "Facebook", "fb.com" to "Facebook",
+        "pinterest.com" to "Pinterest", "pinterest.es" to "Pinterest", "pin.it" to "Pinterest",
+        "bsky.app" to "Bluesky", "vimeo.com" to "Vimeo", "twitch.tv" to "Twitch",
+        "soundcloud.com" to "SoundCloud",
+    )
+    val platforms = listOf("X", "Instagram") + sites.values.distinct() + "Web"
+
+    fun platform(url: String): String = when (val host = host(parse(url))) {
         in X_HOSTS, "t.co" -> "X"
         in IG_HOSTS -> "Instagram"
-        else -> "Web"
+        else -> sites.entries.firstOrNull { host == it.key || host.endsWith("." + it.key) }?.value ?: "Web"
     }
 
     /** Mirror domains back to the real site and drop tracking query strings. */
     fun normalize(url: String): String {
         val uri = parse(url) ?: return url
         val path = uri.rawPath.orEmpty()
+        if (platform(url) == "YouTube") {
+            val id = when {
+                host(uri) == "youtu.be" -> path.removePrefix("/").substringBefore('/')
+                path == "/watch" -> uri.rawQuery?.split('&')?.firstOrNull { it.startsWith("v=") }?.drop(2)
+                path.startsWith("/shorts/") || path.startsWith("/embed/") -> path.split('/')[2]
+                else -> null
+            }
+            if (id != null && id.matches(Regex("[a-zA-Z0-9_-]{11}"))) return "https://www.youtube.com/watch?v=$id"
+        }
         return when (host(uri)) {
             in X_HOSTS -> "https://x.com$path"
             in IG_HOSTS -> "https://www.instagram.com$path"

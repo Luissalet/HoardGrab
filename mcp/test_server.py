@@ -25,6 +25,11 @@ class BridgeTest(unittest.TestCase):
         shell.assert_not_called()
 
     @patch("server.shell")
+    def test_queue_counts(self, shell):
+        shell.return_value = "Row: 0 ready=3, failed=1, paused=true, active=false"
+        self.assertEqual(server.grab_queue(), {"ready": 3, "failed": 1, "paused": True, "active": False})
+
+    @patch("server.shell")
     def test_import_page(self, shell):
         shell.return_value = "Row: 0 source=https://x.com/1\nRow: 1 source=https://x.com/2"
         first = server.grab_sources(limit=1)

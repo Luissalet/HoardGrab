@@ -18,8 +18,6 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
-import androidx.recyclerview.widget.LinearLayoutManager
-import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.card.MaterialCardView
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
@@ -28,6 +26,7 @@ import com.google.android.material.snackbar.Snackbar
 import com.google.android.material.textfield.TextInputEditText
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -45,7 +44,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnIg: MaterialButton
     private lateinit var engineText: TextView
     private lateinit var empty: TextView
-    private lateinit var adapter: HistoryAdapter
+    private lateinit var library: Library
+    private lateinit var controls: Controls
     private var selection: AlertDialog? = null
     private var lastAutoPaste: String? = null
 
@@ -74,15 +74,22 @@ class MainActivity : AppCompatActivity() {
         findViewById<MaterialButton>(R.id.btnUpdate).setOnClickListener { updateEngine() }
 
         findViewById<View>(R.id.btnSources).setOnClickListener {
-            val sources = History.sources(this)
+            val sources = library.sources()
             if (sources.isNotEmpty()) selectLinks(sources, exporting = true)
         }
 
-        adapter = HistoryAdapter(lifecycleScope, ::openItem, ::itemMenu)
-        findViewById<RecyclerView>(R.id.list).apply {
-            layoutManager = LinearLayoutManager(this@MainActivity)
-            adapter = this@MainActivity.adapter
+        controls = Controls(this)
+        library = Library(this, HistoryAdapter(lifecycleScope, ::openItem, ::itemMenu))
+        findViewById<androidx.recyclerview.widget.RecyclerView>(R.id.latest).apply {
+            layoutManager = androidx.recyclerview.widget.LinearLayoutManager(this@MainActivity)
+            adapter = HistoryAdapter(lifecycleScope, ::openItem, ::itemMenu)
         }
+        findViewById<View>(R.id.preview).setOnClickListener {
+            val url = Links.extractAll(urlField.text).singleOrNull()
+            if (url == null) toast("Introduce un solo enlace para ver la vista previa")
+            else preview(url)
+        }
+        if (Transfers.state.value.items.isNotEmpty() && savedInstanceState == null) controls.show(R.id.navQueue)
 
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -95,6 +102,10 @@ class MainActivity : AppCompatActivity() {
                         reloadHistory()
                         refreshEngine()
                     }
+                }
+                launch {
+                    combine(Transfers.state, GrabState.current) { state, job -> state to job?.url }
+                        .distinctUntilChanged().collect { (state, active) -> controls.renderQueue(state, active) }
                 }
                 launch { GrabState.messages.collect { snack(it) } }
             }
@@ -114,11 +125,16 @@ class MainActivity : AppCompatActivity() {
 
     private fun handleIncoming(intent: Intent?) {
         if (intent == null) return
+        if (intent.getBooleanExtra("queue", false)) controls.show(R.id.navQueue)
         val urls = Links.extractAll(intent.getCharSequenceExtra(Intent.EXTRA_TEXT) ?: intent.dataString)
         if (urls.isEmpty()) return
         selection?.dismiss()
+        controls.show(R.id.navHome)
         urlField.setText(urls.joinToString("\n"))
-        if (urls.size > 1 && intent.getBooleanExtra(REVIEW, false)) selectLinks(urls)
+        if (intent.getBooleanExtra(REVIEW, false)) {
+            if (urls.size > 1) selectLinks(urls)
+            else if (urls.first() in History.sources(this)) confirmDuplicate(urls.first())
+        }
     }
 
     override fun onDestroy() {
@@ -135,7 +151,7 @@ class MainActivity : AppCompatActivity() {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         // Android only lets the focused app read the clipboard.
-        if (hasFocus) pasteClipboard(force = false)
+        if (hasFocus && findViewById<View>(R.id.downloadPage).visibility == View.VISIBLE) pasteClipboard(force = false)
     }
 
     private fun pasteClipboard(force: Boolean) {
@@ -161,14 +177,64 @@ class MainActivity : AppCompatActivity() {
     private fun go() {
         val urls = Links.extractAll(urlField.text)
         when (urls.size) {
-            0 -> toast("Pega un enlace de X o Instagram")
-            1 -> enqueue(urls)
+            0 -> toast("Pega un enlace de una publicación")
+            1 -> confirmDuplicate(urls.first())
             else -> selectLinks(urls)
         }
     }
 
-    private fun enqueue(urls: List<String>) {
-        DownloadService.enqueue(this, urls)
+    private fun confirmDuplicate(url: String) {
+        val existing = History.load(this).firstOrNull { Links.normalize(it.source) == url }
+            ?: return enqueue(listOf(url))
+        MaterialAlertDialogBuilder(this).setTitle("Ya está en la biblioteca")
+            .setMessage(existing.title.ifBlank { existing.name })
+            .setPositiveButton("Abrir") { _, _ -> openItem(existing) }
+            .setNeutralButton("Descargar de nuevo") { _, _ -> enqueue(listOf(url)) }
+            .setNegativeButton("Cancelar", null).show()
+    }
+
+    private fun preview(url: String) {
+        val id = java.util.UUID.randomUUID().toString()
+        val progress = MaterialAlertDialogBuilder(this).setTitle("Leyendo publicación…")
+            .setNegativeButton("Cancelar", null).show()
+        selection = progress
+        progress.setOnDismissListener {
+            if (selection === progress) selection = null
+            Engine.cancel(id)
+        }
+        lifecycleScope.launch {
+            val result = withContext(Dispatchers.IO) { runCatching { Preview.load(this@MainActivity, url, id) } }
+            if (!progress.isShowing) return@launch
+            progress.dismiss()
+            val preview = result.getOrElse {
+                snack("Vista previa no disponible. Puedes probar la descarga directa.")
+                return@launch
+            }
+            val builder = MaterialAlertDialogBuilder(this@MainActivity)
+                .setTitle(preview.title).setNegativeButton("Cancelar", null)
+            val checked = BooleanArray(preview.labels.size) { true }
+            if (checked.isNotEmpty()) {
+                builder.setMultiChoiceItems(preview.labels.toTypedArray(), checked) { _, i, on -> checked[i] = on }
+            } else if (preview.cover != null) {
+                val image = android.widget.ImageView(this@MainActivity)
+                image.adjustViewBounds = true
+                image.setImageBitmap(preview.cover)
+                builder.setView(image)
+            }
+            builder.setPositiveButton("Descargar") { _, _ ->
+                when {
+                    checked.all { it } -> confirmDuplicate(url)
+                    checked.none { it } -> toast("Selecciona al menos un elemento")
+                    else -> enqueue(listOf(url), checked.indices.filter { checked[it] }.joinToString(",") { (it + 1).toString() })
+                }
+            }.show()
+        }
+    }
+
+    private fun enqueue(urls: List<String>, selection: String = "") {
+        DownloadService.enqueue(this, urls, controls.formatOverride, selection)
+        controls.resetFormat()
+        controls.show(R.id.navQueue)
         urlField.setText("")
     }
 
@@ -284,13 +350,17 @@ class MainActivity : AppCompatActivity() {
     private fun reloadHistory() {
         lifecycleScope.launch {
             val items = withContext(Dispatchers.IO) { History.load(this@MainActivity) }
-            adapter.submit(items)
-            findViewById<View>(R.id.btnSources).visibility = if (items.isEmpty()) View.GONE else View.VISIBLE
-            empty.visibility = if (items.isEmpty()) View.VISIBLE else View.GONE
+            library.load(items)
+            val latest = findViewById<androidx.recyclerview.widget.RecyclerView>(R.id.latest)
+            (latest.adapter as HistoryAdapter).submit(items.take(3))
         }
     }
 
     private fun openItem(item: History.Item) {
+        startActivity(Intent(this, ViewerActivity::class.java).setDataAndType(Uri.parse(item.uri), item.mime))
+    }
+
+    private fun external(item: History.Item) {
         val i = Intent(Intent.ACTION_VIEW).setDataAndType(Uri.parse(item.uri), item.mime)
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         runCatching { startActivity(i) }.onFailure { toast("El archivo ya no está") }
@@ -301,8 +371,11 @@ class MainActivity : AppCompatActivity() {
             menu.add(0, 1, 0, "Compartir")
             menu.add(0, 2, 1, "Abrir el post original")
             menu.add(0, 3, 2, "Copiar enlace")
-            menu.add(0, 4, 3, "Quitar de la lista")
-            menu.add(0, 5, 4, "Borrar el archivo")
+            menu.add(0, 6, 3, if (item.favorite) "Quitar de favoritos" else "Añadir a favoritos")
+            menu.add(0, 7, 4, "Guardar en colección")
+            menu.add(0, 8, 5, "Abrir con otra app")
+            menu.add(0, 4, 6, "Quitar de la lista")
+            menu.add(0, 5, 7, "Borrar el archivo")
             setOnMenuItemClickListener { mi ->
                 when (mi.itemId) {
                     1 -> startActivity(
@@ -316,11 +389,17 @@ class MainActivity : AppCompatActivity() {
                     2 -> runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(item.source))) }
                     3 -> copyLinks(item.source)
                     4 -> History.remove(this@MainActivity, item.uri)
-                    5 -> {
-                        val ok = runCatching { contentResolver.delete(Uri.parse(item.uri), null, null) }.getOrDefault(0) > 0
-                        History.remove(this@MainActivity, item.uri)
-                        toast(if (ok) "Archivo borrado" else "Quitado de la lista (bórralo desde la galería)")
-                    }
+                    6 -> History.edit(this@MainActivity, item.uri) { it.copy(favorite = !it.favorite) }
+                    7 -> library.collection(item)
+                    8 -> external(item)
+                    5 -> MaterialAlertDialogBuilder(this@MainActivity)
+                        .setTitle("¿Borrar también de la galería?").setMessage(item.name)
+                        .setNegativeButton("Cancelar", null)
+                        .setPositiveButton("Borrar") { _, _ ->
+                            val count = runCatching { contentResolver.delete(Uri.parse(item.uri), null, null) }.getOrNull()
+                            if (count != null) History.remove(this@MainActivity, item.uri)
+                            toast(if (count == null) "No se pudo borrar" else if (count == 0) "El archivo ya no está" else "Archivo borrado")
+                        }.show()
                 }
                 true
             }

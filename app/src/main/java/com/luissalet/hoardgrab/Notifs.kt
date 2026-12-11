@@ -54,6 +54,7 @@ object Notifs {
             count > 1 -> "$count archivos guardados"
             first.mime == "image/gif" -> "GIF guardado"
             first.mime.startsWith("image/") -> "Foto guardada"
+            first.mime.startsWith("audio/") -> "Audio guardado"
             else -> "Vídeo guardado"
         }
         val folder = MediaSaver.folderOf(first.mime)
@@ -76,7 +77,8 @@ object Notifs {
             .setContentText(message)
             .setStyle(NotificationCompat.BigTextStyle().bigText(message))
             .setAutoCancel(true)
-            .setContentIntent(openApp(ctx))
+            .setContentIntent(PendingIntent.getActivity(ctx, 2, Intent(ctx, MainActivity::class.java)
+                .putExtra("queue", true), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
             .build()
         NotificationManagerCompat.from(ctx).notify(id, n)
     }

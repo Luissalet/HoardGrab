@@ -2,7 +2,7 @@
 <resources>
     <string name="app_name">Hoard Grab</string>
     <string name="share_label">Hoard Grab</string>
-    <string name="url_hint">Enlaces de X o Instagram</string>
+    <string name="url_hint">Enlace o lista de enlaces</string>
     <string name="export_sources">Compartir enlaces</string>
     <string name="paste">Pegar</string>
     <string name="download">Descargar</string>
@@ -11,7 +11,7 @@
     <string name="acc_on">%1$s ✓</string>
     <string name="acc_off">Entrar en %1$s</string>
     <string name="downloads">Descargas</string>
-    <string name="empty">Pega un enlace o compártelo desde X o Instagram con «Hoard Grab».\nLos vídeos van a Movies/Hoard Grab.</string>
+    <string name="empty">Aquí aparecerán los archivos que descargues.</string>
     <string name="engine">yt-dlp %1$s</string>
     <string name="update_engine">Actualizar yt-dlp</string>
     <string name="more">Más</string>
@@ -19,4 +19,5 @@
     <string name="login_title">Iniciar sesión en %1$s</string>
     <string name="login_ok">Sesión iniciada. Pulsa Listo.</string>
     <string name="login_wait">Entra con usuario y contraseña (Google no funciona aquí)</string>
+    <string name="no_results">Sin resultados. Prueba a cambiar los filtros.</string>
 </resources>
