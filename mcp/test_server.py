@@ -5,6 +5,19 @@ from unittest.mock import patch
 import server
 
 
+class DiscoveryTest(unittest.IsolatedAsyncioTestCase):
+    @patch("server.shell")
+    @patch("server.discover")
+    async def test_only_candidates(self, discover, shell):
+        discover.return_value = {"hits": [{"url": "file:///x"}, {"url": "https://example.org/a"}]}
+        result = await server.grab_discover(" maps ", "example.org", 2)
+        self.assertEqual(result["candidates"], [{"url": "https://example.org/a"}])
+        discover.assert_awaited_once_with({"query": "maps", "domain": "example.org", "limit": 2})
+        shell.assert_not_called()
+        with self.assertRaises(ValueError):
+            await server.grab_discover("", limit=0)
+
+
 class BridgeTest(unittest.TestCase):
     @patch("server.subprocess.run")
     def test_prepare_sends_one_literal_text_extra(self, run):

@@ -26,6 +26,7 @@ Tap *Compartir enlaces* in the library (filters apply). Select the posts, then u
 
 Install the app and pair the device for USB debugging. On the computer, use Python 3.10+ and run `python -m pip install -r mcp/requirements.txt`. Add `python` with the absolute path to `mcp/server.py` as its argument to the MCP client (stdio). Put Android platform-tools on PATH or set `ANDROID_HOME`. Set `ANDROID_SERIAL` when more than one device is connected.
 
+- With Magellan running in Hoard Hub, use <code>grab_discover</code> with a query, optional domain and limit (1–30). Review the public pages and pass only selected URLs to the preparation tool. Discovery runs on the computer without ADB or downloads. Outside the standard sibling layout, set <code>MAGELLAN_EXE</code> to the absolute path of the Magellan binary.
 - `grab_prepare` takes a list of HTTP(S) addresses in `urls` and opens the app for review. The user starts the download on the phone. A successful response confirms delivery to Android.
 - `grab_sources` reads unique source URLs from the paired device, newest first. It defaults to 30 entries. Use `limit` and `offset` to page through results until `next_offset` is null. Pass the returned `import_links` object directly to the Links Hoard `import_links` tool when it is present. Importing is a separate action.
 - `grab_queue` reports pending and failed counts, pause state and activity. The pending count includes the active job.

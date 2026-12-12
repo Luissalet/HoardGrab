@@ -1,5 +1,6 @@
 """Hoard Grab stdio tools for a paired Android device."""
 
+import json
 import os
 from pathlib import Path
 import re
@@ -8,6 +9,8 @@ import shutil
 import subprocess
 from urllib.parse import urlsplit
 
+from mcp import ClientSession, StdioServerParameters
+from mcp.client.stdio import stdio_client
 from mcp.server.fastmcp import FastMCP
 
 server = FastMCP("Hoard Grab")
@@ -28,14 +31,46 @@ def shell(*args: str) -> str:
     return result.stdout.strip()
 
 
+def valid_link(url: str) -> bool:
+    try:
+        parts = urlsplit(url)
+        return bool(parts.scheme in ("https", "http") and parts.hostname and
+                    not re.search(r"[\s<>'\"\x00]", url))
+    except ValueError:
+        return False
+
+
+async def discover(args: dict) -> dict:
+    default = Path(__file__).resolve().parents[3] / "Faustusables" / "Magellan's Hoard" / "magellan.exe"
+    binary = Path(os.environ.get("MAGELLAN_EXE") or default)
+    if not binary.is_absolute() or not binary.is_file():
+        raise RuntimeError("Start Magellan in Hoard Hub and set MAGELLAN_EXE to its absolute path.")
+    params = StdioServerParameters(command=str(binary), args=["mcp"])
+    async with stdio_client(params) as streams, ClientSession(*streams) as client:
+        await client.initialize()
+        result = await client.call_tool("magellan_search", args)
+    if result.isError:
+        raise RuntimeError("Magellan search failed. Check its status in Hoard Hub.")
+    return getattr(result, "structuredContent", None) or json.loads(result.content[0].text)
+
+
+@server.tool()
+async def grab_discover(query: str, domain: str = "", limit: int = 8) -> dict:
+    """Find public pages with Magellan. Review candidates before sending chosen URLs to grab_prepare."""
+    if not query.strip() or not 1 <= limit <= 30:
+        raise ValueError("Provide a search query and a limit between 1 and 30.")
+    data = await discover({"query": query.strip(), "domain": domain.strip(), "limit": limit})
+    hits = [h for h in data.get("hits") or [] if isinstance(h.get("url"), str) and valid_link(h["url"])]
+    return {"candidates": hits[:limit], "errors": data.get("errors") or {}}
+
+
 @server.tool()
 def grab_prepare(urls: list[str]) -> dict:
     """Open links on the paired Android device for review. The user starts downloads on screen."""
     if not urls:
         raise ValueError("Provide at least one URL.")
     for url in urls:
-        parts = urlsplit(url)
-        if parts.scheme not in ("https", "http") or not parts.hostname or re.search(r"[\s<>'\"\x00]", url):
+        if not valid_link(url):
             raise ValueError("Expected one HTTP(S) URL per item.")
     output = shell(
         "am", "start", "-W", "-n", PACKAGE + "/.MainActivity",
